@@ -1,0 +1,42 @@
+name: build
+on:
+  workflow_dispatch:
+    inputs:
+      flashrom_ref:
+        default: v1.4.0
+      pciutils_ref:
+        default: v3.13.0
+concurrency:
+  group: build
+  cancel-in-progress: true
+jobs:
+  static:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    container: alpine:3.21
+    steps:
+      - name: tools
+        run: apk add --no-cache build-base meson ninja pkgconf linux-headers git
+      - name: pciutils
+        run: |
+          git clone --depth 1 -b ${{ inputs.pciutils_ref }} https://github.com/pciutils/pciutils.git
+          cd pciutils
+          make ZLIB=no DNS=no SHARED=no HWDB=no PREFIX=/usr/local lib/libpci.a
+          make ZLIB=no DNS=no SHARED=no HWDB=no PREFIX=/usr/local install-lib
+      - name: flashrom
+        run: |
+          git clone --depth 1 -b ${{ inputs.flashrom_ref }} https://github.com/flashrom/flashrom.git
+          cd flashrom
+          PKG_CONFIG_PATH=/usr/local/lib/pkgconfig LDFLAGS=-static \
+            meson setup build -Dprogrammer=internal -Ddefault_library=static \
+              -Dtests=disabled -Dman-pages=disabled -Ddocumentation=disabled \
+              -Dich_descriptors_tool=enabled -Dwerror=false -Dprefer_static=true
+          ninja -C build
+          file build/flashrom || true
+          ./build/flashrom --version
+          mkdir -p ../out && cp build/flashrom ../out/ && cp build/util/ich_descriptors_tool/ich_descriptors_tool ../out/ 2>/dev/null || true
+          cd ../out && sha256sum * | tee SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flashrom-static-x86_64
+          path: out/
